@@ -1,3 +1,17 @@
+"""
+GNN-EADD Stage 1: Unsupervised Graph Autoencoder Training (Fixed)
+=================================================================
+Implements the GAE from Paper Section IV.C using:
+  - Type-specific GCN encoder (Paper Eq. 7)
+  - Inner-product decoder (Paper Eq. 8)
+  - Binary cross-entropy reconstruction loss (Paper Eq. 9)
+
+Key fixes over previous version:
+  1. Uses torch.sparse.mm (GPU CUDA) instead of custom_spmm for autograd support
+  2. Excludes self-loops from positive edge sampling
+  3. Uses float32 throughout for stable gradient flow
+"""
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -5,185 +19,272 @@ import numpy as np
 import json
 import time
 
-# Import our custom CUDA kernel!
-import custom_spmm 
+# ---------------------------------------------------------
+# 1. Data Loading Utilities
+# ---------------------------------------------------------
 
-# ---------------------------------------------------------
-# 1. Memory-Mapped DataLoader
-# ---------------------------------------------------------
+def load_csr_as_sparse(prefix, num_rows, total_cols):
+    """
+    Load CSR binary files and convert to a row-normalized
+    PyTorch sparse COO tensor on GPU.
+    Supports autograd for the dense input in torch.sparse.mm().
+    """
+    rp = np.fromfile(f"{prefix}_row_ptr.bin", dtype=np.int32)
+    ci = np.fromfile(f"{prefix}_col_idx.bin", dtype=np.int32)
+
+    # CSR → COO conversion
+    row_counts = np.diff(rp)
+    row_indices = np.repeat(np.arange(num_rows, dtype=np.int64), row_counts)
+    col_indices = ci.astype(np.int64)
+
+    # Row-normalized values: each edge weight = 1 / degree(source)
+    values = np.zeros(len(ci), dtype=np.float32)
+    for i in range(num_rows):
+        deg = int(row_counts[i])
+        if deg > 0:
+            values[rp[i]:rp[i+1]] = 1.0 / deg
+
+    indices = torch.stack([
+        torch.from_numpy(row_indices),
+        torch.from_numpy(col_indices)
+    ])
+    vals = torch.from_numpy(values)
+
+    adj = torch.sparse_coo_tensor(indices, vals, size=(num_rows, total_cols))
+    return adj.coalesce().cuda()
+
+
+def extract_edges_no_selfloops(prefix, src_offset, num_src):
+    """
+    Extract edge list (global IDs) from CSR, excluding self-loops.
+    Self-loops were added for GCN message passing but should NOT
+    be used as positive reconstruction targets.
+    """
+    rp = np.fromfile(f"{prefix}_row_ptr.bin", dtype=np.int32)
+    ci = np.fromfile(f"{prefix}_col_idx.bin", dtype=np.int32)
+
+    src_list, dst_list = [], []
+    for i in range(num_src):
+        global_i = i + src_offset
+        for pos in range(rp[i], rp[i+1]):
+            dst = int(ci[pos])
+            if dst != global_i:  # skip self-loops
+                src_list.append(global_i)
+                dst_list.append(dst)
+
+    return (
+        torch.tensor(src_list, dtype=torch.long, device='cuda'),
+        torch.tensor(dst_list, dtype=torch.long, device='cuda')
+    )
+
+
 def load_graph_data():
-    print("Loading Graph Topology from Binaries...")
+    """Load all graph data: features, adjacency matrices, and edge lists."""
+    print("Loading node counts...")
     with open('node_counts.json', 'r') as f:
         counts = json.load(f)
-    
+
     N_u = counts['users']
     N_p = counts['products']
     N_s = counts['sellers']
     num_nodes = counts['total']
 
-    def load_csr(prefix):
-        rp = np.fromfile(f"{prefix}_row_ptr.bin", dtype=np.int32)
-        ci = np.fromfile(f"{prefix}_col_idx.bin", dtype=np.int32)
-        return torch.from_numpy(rp).cuda(), torch.from_numpy(ci).cuda()
+    print(f"  Users: {N_u} | Products: {N_p} | Sellers: {N_s} | Total: {num_nodes}")
 
-    # Load all forward and backward edges
-    epu_rp, epu_ci = load_csr('epu')
-    epu_T_rp, epu_T_ci = load_csr('epu_T')
-    
-    eps_rp, eps_ci = load_csr('eps')
-    eps_T_rp, eps_T_ci = load_csr('eps_T')
-    
-    euu_rp, euu_ci = load_csr('euu')
+    # --- Adjacency matrices as PyTorch sparse tensors (GPU + autograd) ---
+    print("Loading adjacency matrices as sparse tensors...")
+    adj_epu   = load_csr_as_sparse('epu',   N_u, num_nodes)  # user → product+self
+    adj_epu_T = load_csr_as_sparse('epu_T', N_p, num_nodes)  # product → user+self
+    adj_eps   = load_csr_as_sparse('eps',   N_p, num_nodes)  # product → seller+self
+    adj_eps_T = load_csr_as_sparse('eps_T', N_s, num_nodes)  # seller → product+self
+    adj_euu   = load_csr_as_sparse('euu',   N_u, num_nodes)  # user → user+self
 
-    print("Mapping 128-D Float16 Features directly from SSD...")
-    X_memmap = np.memmap('X_combined.memmap', dtype='float16', mode='r', shape=(num_nodes, 128))
-    X_tensor = torch.from_numpy(np.array(X_memmap)).cuda() 
+    # --- Clean edge lists for reconstruction loss (no self-loops) ---
+    print("Extracting clean edge lists for reconstruction...")
+    edges_epu = extract_edges_no_selfloops('epu', src_offset=0,        num_src=N_u)
+    edges_euu = extract_edges_no_selfloops('euu', src_offset=0,        num_src=N_u)
+    edges_eps = extract_edges_no_selfloops('eps', src_offset=N_u,      num_src=N_p)
 
-    return X_tensor, N_u, N_p, N_s, num_nodes, \
-           epu_rp, epu_ci, epu_T_rp, epu_T_ci, \
-           eps_rp, eps_ci, eps_T_rp, eps_T_ci, \
-           euu_rp, euu_ci
+    # --- Node features (float32 for stable gradients) ---
+    print("Loading 128-D node features (float32)...")
+    X_memmap = np.memmap('X_combined.memmap', dtype='float16', mode='r',
+                         shape=(num_nodes, 128))
+    X_tensor = torch.from_numpy(np.array(X_memmap)).float().cuda()
+
+    print(f"  Feature matrix: {X_tensor.shape}, dtype={X_tensor.dtype}")
+    print(f"  Non-zero feature rows: {(X_tensor.abs().sum(dim=1) > 0).sum().item()}/{num_nodes}")
+
+    return (X_tensor, N_u, N_p, N_s, num_nodes,
+            adj_epu, adj_epu_T, adj_eps, adj_eps_T, adj_euu,
+            edges_epu, edges_euu, edges_eps)
+
 
 # ---------------------------------------------------------
-# 2. Triple-Stream GAE Architecture (2-Layer, 128-D)
+# 2. Type-Specific GCN Layer (Paper Eq. 7)
 # ---------------------------------------------------------
-class TripleStreamGAE(nn.Module):
-    def __init__(self, in_dim=128, hidden_dim=128, out_dim=128):
+
+class HeteroGCNLayer(nn.Module):
+    """
+    One layer of the heterogeneous GCN encoder.
+
+    For each node type, aggregates messages from its typed neighbors
+    using type-specific weight matrices W_r (Paper Eq. 7):
+
+        h_v^(l) = σ( Σ_r W_r^(l) · AGG(h_u : u ∈ N_r(v)) + b^(l) )
+    """
+    def __init__(self, in_dim, out_dim):
         super().__init__()
-        # --- LAYER 1 WEIGHTS ---
-        self.W1_pu = nn.Linear(in_dim, hidden_dim, bias=False)
-        self.W1_uu = nn.Linear(in_dim, hidden_dim, bias=False)
-        self.W1_up = nn.Linear(in_dim, hidden_dim, bias=False)
-        self.W1_ps = nn.Linear(in_dim, hidden_dim, bias=False)
-        self.W1_sp = nn.Linear(in_dim, hidden_dim, bias=False)
+        # Type-specific weight matrices
+        self.W_pu = nn.Linear(in_dim, out_dim, bias=True)   # user ← products
+        self.W_uu = nn.Linear(in_dim, out_dim, bias=True)   # user ← users
+        self.W_up = nn.Linear(in_dim, out_dim, bias=True)   # product ← users
+        self.W_ps = nn.Linear(in_dim, out_dim, bias=True)   # product ← sellers
+        self.W_sp = nn.Linear(in_dim, out_dim, bias=True)   # seller ← products
 
-        # --- LAYER 2 WEIGHTS ---
-        self.W2_pu = nn.Linear(hidden_dim, out_dim, bias=False)
-        self.W2_uu = nn.Linear(hidden_dim, out_dim, bias=False)
-        self.W2_up = nn.Linear(hidden_dim, out_dim, bias=False)
-        self.W2_ps = nn.Linear(hidden_dim, out_dim, bias=False)
-        self.W2_sp = nn.Linear(hidden_dim, out_dim, bias=False)
+    def forward(self, X, adj_epu, adj_epu_T, adj_eps, adj_eps_T, adj_euu):
+        """
+        X: [N_total, dim] — full node feature matrix (float32)
+        adj_*: sparse [n_src, N_total] — normalized adjacency matrices
 
-        # Explicit CUDA Streams for True Parallelism
-        self.stream_u = torch.cuda.Stream()
-        self.stream_p = torch.cuda.Stream()
-        self.stream_s = torch.cuda.Stream()
+        Returns: [N_total, out_dim] — concatenated [H_user; H_product; H_seller]
+        """
+        # User representation: aggregate from purchased products + co-purchase users
+        agg_pu = torch.sparse.mm(adj_epu, X)    # [N_u, dim]
+        agg_uu = torch.sparse.mm(adj_euu, X)    # [N_u, dim]
+        H_user = F.relu(self.W_pu(agg_pu) + self.W_uu(agg_uu))
 
-    def _forward_layer(self, X_input, epu_rp, epu_ci, epu_T_rp, epu_T_ci, eps_rp, eps_ci, eps_T_rp, eps_T_ci, euu_rp, euu_ci, layer=1):
-        """Executes one single hop of Triple-Stream Graph Message Passing."""
-        torch.cuda.synchronize() # Sync default stream before branching
-        
-        # FIX: Downcast input back to Float16 (Half) for the aggressively optimized CUDA kernel
-        X_input = X_input.half()
-        
-        # Select appropriate weights for Layer 1 or Layer 2
-        W_pu = self.W1_pu if layer == 1 else self.W2_pu
-        W_uu = self.W1_uu if layer == 1 else self.W2_uu
-        W_up = self.W1_up if layer == 1 else self.W2_up
-        W_ps = self.W1_ps if layer == 1 else self.W2_ps
-        W_sp = self.W1_sp if layer == 1 else self.W2_sp
+        # Product representation: aggregate from buyers + sellers
+        agg_up = torch.sparse.mm(adj_epu_T, X)  # [N_p, dim]
+        agg_ps = torch.sparse.mm(adj_eps, X)     # [N_p, dim]
+        H_product = F.relu(self.W_up(agg_up) + self.W_ps(agg_ps))
 
-        # Stream 1: User Node Representation
-        with torch.cuda.stream(self.stream_u):
-            raw_pu = custom_spmm.forward(epu_rp, epu_ci, X_input)
-            raw_uu = custom_spmm.forward(euu_rp, euu_ci, X_input)
-            H_user = F.relu(W_pu(raw_pu) + W_uu(raw_uu))
+        # Seller representation: aggregate from products
+        agg_sp = torch.sparse.mm(adj_eps_T, X)  # [N_s, dim]
+        H_seller = F.relu(self.W_sp(agg_sp))
 
-        # Stream 2: Product Node Representation
-        with torch.cuda.stream(self.stream_p):
-            raw_up = custom_spmm.forward(epu_T_rp, epu_T_ci, X_input)
-            raw_ps = custom_spmm.forward(eps_rp, eps_ci, X_input)
-            H_product = F.relu(W_up(raw_up) + W_ps(raw_ps))
-
-        # Stream 3: Seller Node Representation
-        with torch.cuda.stream(self.stream_s):
-            raw_sp = custom_spmm.forward(eps_T_rp, eps_T_ci, X_input)
-            H_seller = F.relu(W_sp(raw_sp))
-
-        # Wait for all 3 streams to finish parallel computations
-        torch.cuda.synchronize()
-
-        # Re-concatenate into unified [N_total, Dim] matrix for the next layer
+        # Unified representation: [Users | Products | Sellers]
         return torch.cat([H_user, H_product, H_seller], dim=0)
 
-    def forward(self, X, *args):
-        # Layer 1: 1st Hop Neighborhood Aggregation
-        H1 = self._forward_layer(X, *args, layer=1)
-        
-        # Layer 2: 2nd Hop Neighborhood Aggregation -> Outputs final Latent Space Z (128-D)
-        Z = self._forward_layer(H1, *args, layer=2)
-        
+
+# ---------------------------------------------------------
+# 3. Two-Layer Graph Autoencoder (Paper Sec. IV.C)
+# ---------------------------------------------------------
+
+class GNN_EADD_GAE(nn.Module):
+    """
+    Two-layer GAE with type-specific GCN encoder + inner-product decoder.
+    Paper: embedding_dim = 128, 2 GCN layers, 200 epochs, Adam lr=0.001
+    """
+    def __init__(self, in_dim=128, hidden_dim=128, out_dim=128):
+        super().__init__()
+        self.layer1 = HeteroGCNLayer(in_dim, hidden_dim)
+        self.layer2 = HeteroGCNLayer(hidden_dim, out_dim)
+
+    def encode(self, X, *adj_args):
+        """Two-hop neighborhood encoding → latent space Z."""
+        H1 = self.layer1(X, *adj_args)   # 1st hop
+        Z  = self.layer2(H1, *adj_args)  # 2nd hop
         return Z
 
-# ---------------------------------------------------------
-# 3. Dynamic CSR Edge Sampler
-# ---------------------------------------------------------
-def sample_positive_edges(rp, ci, src_offset, num_samples):
-    row_lengths = rp[1:] - rp[:-1]
-    src = torch.repeat_interleave(torch.arange(len(rp)-1, device=rp.device), row_lengths) + src_offset
-    dst = ci
-    
-    if len(src) == 0:
-        return torch.empty(0, dtype=torch.long, device=rp.device), torch.empty(0, dtype=torch.long, device=rp.device)
-        
-    idx = torch.randint(0, len(src), (min(num_samples, len(src)),), device=rp.device)
-    return src[idx].long(), dst[idx].long()
+    def decode(self, Z, src, dst):
+        """Inner-product decoder: score(u,v) = z_u · z_v  (Paper Eq. 8)"""
+        return (Z[src] * Z[dst]).sum(dim=-1)
+
+    def forward(self, X, *adj_args):
+        return self.encode(X, *adj_args)
+
 
 # ---------------------------------------------------------
-# 4. Fast Edge Reconstruction & Training
+# 4. Training Loop (Paper Sec. V.A.4)
 # ---------------------------------------------------------
+
 def train_gae():
-    X, N_u, N_p, N_s, num_nodes, epu_rp, epu_ci, epu_T_rp, epu_T_ci, eps_rp, eps_ci, eps_T_rp, eps_T_ci, euu_rp, euu_ci = load_graph_data()
-    
-    # Corrected Latent Dimension to 128 as per Proposal Sec II.B
-    model = TripleStreamGAE(in_dim=128, hidden_dim=128, out_dim=128).cuda()
-    
-    # Optimizer specs exactly match Paper Sec V.A.4
+    data = load_graph_data()
+    (X, N_u, N_p, N_s, num_nodes,
+     adj_epu, adj_epu_T, adj_eps, adj_eps_T, adj_euu,
+     edges_epu, edges_euu, edges_eps) = data
+
+    model = GNN_EADD_GAE(in_dim=128, hidden_dim=128, out_dim=128).cuda()
     optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 
-    print("\nStarting Stage 1: Unsupervised 2-Layer Training...")
+    # Combine all edge types for positive sampling
+    all_pos_src = torch.cat([edges_epu[0], edges_euu[0], edges_eps[0]])
+    all_pos_dst = torch.cat([edges_epu[1], edges_euu[1], edges_eps[1]])
+    total_pos_edges = len(all_pos_src)
+
+    print(f"\nReconstruction edges (no self-loops): {total_pos_edges:,}")
+    print(f"  E_pu: {len(edges_epu[0]):,} | E_uu: {len(edges_euu[0]):,} | E_ps: {len(edges_eps[0]):,}")
+
+    # --- Training ---
+    print(f"\n{'='*60}")
+    print(f"Starting Stage 1: Unsupervised 2-Layer GAE Training")
+    print(f"  Model params: {sum(p.numel() for p in model.parameters()):,}")
+    print(f"  Epochs: 200 | LR: 0.001 | Samples/epoch: 10000")
+    print(f"{'='*60}\n")
+
     t0 = time.time()
-    
-    # Epochs exactly match Paper Sec V.A.4
+    num_samples = min(10000, total_pos_edges)
+
     for epoch in range(1, 201):
         model.train()
         optimizer.zero_grad()
 
-        # 1. Encode: Get Latent Graph Representation Z using Custom CUDA
-        Z = model(X, epu_rp, epu_ci, epu_T_rp, epu_T_ci, eps_rp, eps_ci, eps_T_rp, eps_T_ci, euu_rp, euu_ci)
+        # 1. Encode: get latent embeddings Z
+        Z = model(X, adj_epu, adj_epu_T, adj_eps, adj_eps_T, adj_euu)
 
-        # 2. Sample True Edges from the CSR Graph (Reconstruction Targets)
-        pos_src, pos_dst = sample_positive_edges(epu_rp, epu_ci, src_offset=0, num_samples=10000)
-        
-        # Decode: Dot Product between true node pairs
-        pos_score = (Z[pos_src] * Z[pos_dst]).sum(dim=-1)
-        
-        # 3. Negative Sampling (Fake edges the model should learn to reject)
-        neg_dst = torch.randint(0, num_nodes, (len(pos_src),), device='cuda').long()
-        neg_score = (Z[pos_src] * Z[neg_dst]).sum(dim=-1)
+        # 2. Sample positive edges (real edges, no self-loops)
+        idx = torch.randint(0, total_pos_edges, (num_samples,), device='cuda')
+        pos_src = all_pos_src[idx]
+        pos_dst = all_pos_dst[idx]
 
-        # 4. Loss Calculation (Binary Cross Entropy)
-        labels = torch.cat([torch.ones_like(pos_score), torch.zeros_like(neg_score)])
+        # 3. Decode: inner-product scores
+        pos_score = model.decode(Z, pos_src, pos_dst)
+
+        # 4. Negative sampling (random destination nodes)
+        neg_dst = torch.randint(0, num_nodes, (num_samples,), device='cuda')
+        neg_score = model.decode(Z, pos_src, neg_dst)
+
+        # 5. BCE reconstruction loss (Paper Eq. 9)
+        labels = torch.cat([torch.ones(num_samples, device='cuda'),
+                            torch.zeros(num_samples, device='cuda')])
         preds = torch.cat([pos_score, neg_score])
         loss = F.binary_cross_entropy_with_logits(preds, labels)
 
-        # 5. Backpropagate
+        # 6. Backprop (gradients now flow through ALL layers!)
         loss.backward()
         optimizer.step()
 
         if epoch % 10 == 0:
-            print(f"Epoch {epoch:03d} | Reconstruction Loss: {loss.item():.4f}")
+            with torch.no_grad():
+                pos_prob = torch.sigmoid(pos_score).mean().item()
+                neg_prob = torch.sigmoid(neg_score).mean().item()
+            print(f"Epoch {epoch:03d} | Loss: {loss.item():.4f} | "
+                  f"P(pos): {pos_prob:.3f} | P(neg): {neg_prob:.3f}")
 
-    print(f"\nTraining Complete in {time.time() - t0:.2f}s!")
-    
-    # Extract Anomaly Scores
+    elapsed = time.time() - t0
+    print(f"\nTraining Complete in {elapsed:.2f}s!")
+
+    # --- Save Outputs ---
     model.eval()
     with torch.no_grad():
-        Z_final = model(X, epu_rp, epu_ci, epu_T_rp, epu_T_ci, eps_rp, eps_ci, eps_T_rp, eps_T_ci, euu_rp, euu_ci)
-        anomaly_scores = torch.norm(Z_final - Z_final.mean(dim=0), dim=1).cpu().numpy()
-        
+        Z_final = model(X, adj_epu, adj_epu_T, adj_eps, adj_eps_T, adj_euu)
+
+        # Anomaly score: L2 distance from mean embedding
+        mean_Z = Z_final.mean(dim=0)
+        anomaly_scores = torch.norm(Z_final - mean_Z, dim=1).cpu().numpy()
+
     np.save('anomaly_scores.npy', anomaly_scores)
-    print(f"Saved anomaly scores for {num_nodes} nodes to 'anomaly_scores.npy'")
+    np.save('Z_embeddings.npy', Z_final.cpu().numpy())
+
+    print(f"\nSaved anomaly scores for {num_nodes} nodes to 'anomaly_scores.npy'")
+    print(f"Saved 128-D embeddings to 'Z_embeddings.npy'")
+
+    print(f"\nAnomaly Score Statistics:")
+    print(f"  Mean: {anomaly_scores.mean():.4f}")
+    print(f"  Std:  {anomaly_scores.std():.4f}")
+    print(f"  Min:  {anomaly_scores.min():.4f}")
+    print(f"  Max:  {anomaly_scores.max():.4f}")
+
 
 if __name__ == "__main__":
     train_gae()
