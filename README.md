@@ -1,37 +1,37 @@
 # GNN-EADD: GPU-Accelerated E-Commerce Fraud Detection via Heterogeneous Graphs
 ### Phase 1 Report — Graph Construction, Data Engineering & Unsupervised Learning
 
-> **Status:** Phase 1 Complete ✅ | Phase 2 (Semi-supervised GAT) — Pending 🏗️
+> **Status:** Phase 1 Complete | Phase 2 (Semi-supervised GAT) — Pending
 
 ---
 
-## 📋 Table of Contents
+## Table of Contents
 
-1. [Project Overview](#-project-overview)
-2. [Research Paper Reference](#-research-paper-reference)
-3. [Project Architecture](#-project-architecture)
-4. [Dataset: Challenges & Engineering Decisions](#-dataset-challenges--engineering-decisions)
-5. [Data Preprocessing Pipeline](#-data-preprocessing-pipeline)
-6. [Anomaly Labeling Pipeline](#-anomaly-labeling-pipeline)
+1. [Project Overview](#project-overview)
+2. [Research Paper Reference](#research-paper-reference)
+3. [Project Architecture](#project-architecture)
+4. [Dataset: Challenges & Engineering Decisions](#dataset-challenges--engineering-decisions)
+5. [Data Preprocessing Pipeline](#data-preprocessing-pipeline)
+6. [Anomaly Labeling Pipeline](#anomaly-labeling-pipeline)
    - 6a. [Heuristic Labeling (`label_data.py`)](#heuristic-labeling-label_datapy)
    - 6b. [Label Generation for Stage 2 (`generate_labels.py`)](#label-generation-for-stage-2-generate_labelspy)
-7. [Baseline Models](#-baseline-models)
-8. [Stage 1: GPU-Accelerated Graph Autoencoder](#-stage-1-gpu-accelerated-graph-autoencoder)
+7. [Baseline Models](#baseline-models)
+8. [Stage 1: GPU-Accelerated Graph Autoencoder](#stage-1-gpu-accelerated-graph-autoencoder)
 9. [Custom CUDA Extension](#custom-cuda-extension-cuda_spmm)
-10. [Preprocessing Results](#-preprocessing-results)
-11. [How to Run](#-how-to-run)
-12. [Dependencies](#-dependencies)
-13. [What's Next: Phase 2](#-whats-next-phase-2)
+10. [Preprocessing Results](#preprocessing-results)
+11. [How to Run](#how-to-run)
+12. [Dependencies](#dependencies)
+13. [What's Next: Phase 2](#whats-next-phase-2)
 
 ---
 
-## 🔬 Project Overview
+## Project Overview
 
 This project implements a **GPU-accelerated version** of the **GNN-EADD** (Graph Neural Network-based E-Commerce Anomaly Detection via Dual-Stage Learning) framework. The system models an Amazon e-commerce ecosystem as a **heterogeneous graph** and uses Graph Neural Networks to detect:
 
-- 🛒 **Fraudulent Products** — fake listings with inflated ratings and suppressed prices
-- 📝 **Fake Reviews / Review Bombs** — coordinated, synchronized review bursts
-- 👤 **Compromised / Shill Accounts** — buyers operating in dense collusive clusters
+- **Fraudulent Products** — fake listings with inflated ratings and suppressed prices
+- **Fake Reviews / Review Bombs** — coordinated, synchronized review bursts
+- **Compromised / Shill Accounts** — buyers operating in dense collusive clusters
 
 The dual-stage learning approach combines:
 - **Stage 1 (Unsupervised):** A Graph Autoencoder (GAE) learns rich structural embeddings from the graph topology alone — no labels required.
@@ -39,7 +39,7 @@ The dual-stage learning approach combines:
 
 ---
 
-## 📄 Research Paper Reference
+## Research Paper Reference
 
 This project is a GPU-accelerated reimplementation and extension of:
 
@@ -51,46 +51,46 @@ The paper proposes a heterogeneous graph framework with a two-stage learning pip
 
 ---
 
-## 🏗️ Project Architecture
+## Project Architecture
 
 ```
 Pop_project-main/
-│
-├── data_preprocessing.py       # Phase 1A: Full heterogeneous graph construction pipeline
-│
-├── generate_labels.py          # Stage 2 Prep: Maps anomaly labels to global graph IDs
-├── README_generate_labels.md   # Documentation for generate_labels.py
-│
-├── baselines/
-│   ├── label_data.py           # Anomaly labeling (K-Core + Heuristics)
-│   ├── dominant_anomaly.py     # Baseline 1: HeteroDOMINANT model
-│   ├── sage_anomaly.py         # Baseline 2: GraphSAGE Autoencoder
-│   └── readme.md               # Baselines documentation
-│
-├── cuda_spmm/
-│   ├── spmm_kernel.cu          # Custom CUDA warp-aligned SpMM kernel
-│   └── setup.py                # PyTorch C++ Extension build script
-│
-├── train_stage1_gae.py         # Stage 1: Triple-Stream GAE Training Loop
-├── image_preprocessing.png     # Preprocessing output statistics screenshot
-└── README.md                   # This file
+|
+|-- data_preprocessing.py       # Phase 1A: Full heterogeneous graph construction pipeline
+|
+|-- generate_labels.py          # Stage 2 Prep: Maps anomaly labels to global graph IDs
+|-- README_generate_labels.md   # Documentation for generate_labels.py
+|
+|-- baselines/
+|   |-- label_data.py           # Anomaly labeling (K-Core + Heuristics)
+|   |-- dominant_anomaly.py     # Baseline 1: HeteroDOMINANT model
+|   |-- sage_anomaly.py         # Baseline 2: GraphSAGE Autoencoder
+|   `-- readme.md               # Baselines documentation
+|
+|-- cuda_spmm/
+|   |-- spmm_kernel.cu          # Custom CUDA warp-aligned SpMM kernel
+|   `-- setup.py                # PyTorch C++ Extension build script
+|
+|-- train_stage1_gae.py         # Stage 1: Triple-Stream GAE Training Loop
+|-- image_preprocessing.png     # Preprocessing output statistics screenshot
+`-- README.md                   # This file
 ```
 
 | Component | Status | Description |
 | :--- | :---: | :--- |
-| **Data Preprocessing** | ✅ Complete | SSD-streaming pipeline, NLP features, CSR generation |
-| **Anomaly Labeling** | ✅ Complete | K-Core decomposition + multi-heuristic flagging |
-| **Label Generation** | ✅ Complete | Maps anomaly IDs to global graph space, balanced sampling |
-| **Baseline Models** | ✅ Complete | DOMINANT and GraphSAGE baselines for comparison |
-| **Custom CUDA Kernel** | ✅ Complete | Warp-aligned SpMM + sparse dot-product decoder |
-| **Stage 1 (GAE)** | ✅ Complete | 2-layer Triple-Stream GCN encoder, trained 200 epochs |
-| **Stage 2 (GAT)** | 🏗️ Pending | Semi-supervised fine-tuning with labeled anomaly nodes |
+| **Data Preprocessing** | Complete | SSD-streaming pipeline, NLP features, CSR generation |
+| **Anomaly Labeling** | Complete | K-Core decomposition + multi-heuristic flagging |
+| **Label Generation** | Complete | Maps anomaly IDs to global graph space, balanced sampling |
+| **Baseline Models** | Complete | DOMINANT and GraphSAGE baselines for comparison |
+| **Custom CUDA Kernel** | Complete | Warp-aligned SpMM + sparse dot-product decoder |
+| **Stage 1 (GAE)** | Complete | 2-layer Triple-Stream GCN encoder, trained 200 epochs |
+| **Stage 2 (GAT)** | Pending | Semi-supervised fine-tuning with labeled anomaly nodes |
 
 ---
 
-## 🚧 Dataset: Challenges & Engineering Decisions
+## Dataset: Challenges & Engineering Decisions
 
-This section documents the **real, hard-fought engineering challenges** our team faced during the data preparation phase — challenges that the original paper did not address or even acknowledge.
+This section documents the key engineering challenges our team faced during the data preparation phase — challenges that the original paper does not address in detail.
 
 ### 1. Finding the Right Dataset
 
@@ -98,7 +98,7 @@ The first challenge was identifying a suitable dataset. We explored sources beyo
 
 We ultimately settled on the **Amazon Electronics** dataset (5-core reviews + full metadata), which required extensive validation and filtering to bring it close to the scale and structure implied by the paper.
 
-### 2. The Seller Node Problem 🔑
+### 2. The Seller Node Problem
 
 The most fundamental graph design challenge: **the Amazon dataset does not contain a "Seller" node type.** There is no seller ID, no seller table, nothing explicit.
 
@@ -113,7 +113,7 @@ We built a brand normalization pipeline (`_clean_brand()`) that:
 
 This gave us a **meaningful, deduplicated seller node set** that could represent real merchants in the graph.
 
-### 3. ASIN String IDs → GPU-Compatible Integer IDs 🔢
+### 3. ASIN String IDs to GPU-Compatible Integer IDs
 
 Amazon's product IDs (ASINs) are **alphanumeric strings** (e.g., `"B00005N5PF"`). GPUs cannot process string indices — all graph operations require integer node IDs.
 
@@ -124,7 +124,7 @@ We built a **unified, non-overlapping global ID namespace** across all three nod
 
 Critically, the project uses **two separate data files** — the `5-core` review interactions and the full `metadata`. Both files contain ASINs, but they must be **cross-linked correctly** so that review interactions and product features align to the same integer node ID. Getting this mapping right across both files, at scale (~750K products), required careful multi-pass parsing.
 
-### 4. Dataset Scale & Consistency 📊
+### 4. Dataset Scale & Consistency
 
 The research paper's reported dataset statistics were difficult to match exactly:
 
@@ -134,26 +134,26 @@ The research paper's reported dataset statistics were difficult to match exactly
 
 After applying our own filtering (removing unknown brands, enforcing the 5-core constraint, etc.), we arrived at a graph scale in the same order of magnitude as the paper's reported figures. We proceeded with this filtered dataset, focusing on faithfully reproducing the methodology.
 
-### 5. Edge Construction 🕸️
+### 5. Edge Construction
 
 The paper describes a heterogeneous graph schema at a high level but does not specify the rules for building edges between node types. We independently designed the following edge schema based on the semantics of the data:
 
 | Edge Type | Direction | Semantics |
 | :--- | :--- | :--- |
-| `E_pu` | User → Product | User has reviewed/purchased the product |
-| `E_up` | Product → User | Transpose of E_pu (for bidirectional GCN) |
-| `E_ps` | Product → Seller | Product is listed by this brand/seller |
-| `E_sp` | Seller → Product | Transpose of E_ps |
-| `E_uu` | User ↔ User | Users who co-purchased the same product (co-buy graph) |
+| `E_pu` | User -> Product | User has reviewed/purchased the product |
+| `E_up` | Product -> User | Transpose of E_pu (for bidirectional GCN) |
+| `E_ps` | Product -> Seller | Product is listed by this brand/seller |
+| `E_sp` | Seller -> Product | Transpose of E_ps |
+| `E_uu` | User <-> User | Users who co-purchased the same product (co-buy graph) |
 
 The User-User (`E_uu`) edges in particular were a deliberate design choice — they allow the GCN to propagate signals through social collusion networks. To prevent an explosion in edge count for highly popular products, we cap the **co-buyer sampling at 25 users per product** (`MAX_USERS_PER_PROD_EUU = 25`).
 
-### 6. Anomaly Labels ❓
+### 6. Anomaly Labels
 
 Stage 2 requires **labeled anomaly nodes** for semi-supervised fine-tuning, but the paper does not describe an anomaly labeling methodology, release a label set, or cite any external labeling tool. With no reference implementation available, we independently designed a **multi-criteria heuristic labeling pipeline** (`baselines/label_data.py` + `generate_labels.py`) that uses:
 
 1. **K-Core Decomposition** — dense subgraph membership (top 0.6% of core numbers) signals coordinated shill networks
-2. **Review Boosting Heuristic** — very high ratings (≥ 4.8★) + suspiciously low price (< 15% of category median) + brand-title mismatch
+2. **Review Boosting Heuristic** — very high ratings (>= 4.8 stars) + suspiciously low price (< 15% of category median) + brand-title mismatch
 3. **Fake Seller Heuristic** — high "also_buy" count (> 80) combined with < 25% verified purchase ratio
 4. **Temporal Burst Detection** — users posting > 35 reviews at the exact same Unix timestamp
 
@@ -161,7 +161,7 @@ Any node satisfying **any** of these criteria is flagged as anomalous. The resul
 
 ---
 
-## 📊 Data Preprocessing Pipeline
+## Data Preprocessing Pipeline
 
 **File:** `data_preprocessing.py`
 
@@ -170,10 +170,10 @@ The pipeline is designed for **16GB RAM efficiency** using chunked NLP encoding 
 ### Graph Schema
 
 ```
-[User V_u]──E_pu──▶[Product V_p]──E_ps──▶[Seller V_s]
-     ▲                   ▲
-     └──────E_uu──────────                (co-purchase proximity)
-     ◀──E_up──           ◀──E_sp──
+[User V_u]--E_pu-->[Product V_p]--E_ps-->[Seller V_s]
+     ^                   ^
+     `------E_uu----------                (co-purchase proximity)
+     <--E_up--           <--E_sp--
 ```
 
 ### Pass 1 — ID Space Construction
@@ -184,8 +184,8 @@ The pipeline is designed for **16GB RAM efficiency** using chunked NLP encoding 
 ### Pass 2 — NLP Fraud Signatures
 Streams reviews without storing raw text. Per product and per user, computes:
 - **Review count, average rating, rating variance**
-- **Temporal span** (max timestamp − min timestamp)
-- **Lexical diversity** (unique words ÷ total words)
+- **Temporal span** (max timestamp - min timestamp)
+- **Lexical diversity** (unique words / total words)
 - **Sentiment-rating mismatch** via VADER (`compound` score vs. normalized star rating)
 - **Helpful vote count, word count**
 
@@ -194,7 +194,7 @@ Each node is projected into a **128-dimensional float16** feature vector:
 
 | Node Type | Composition |
 | :--- | :--- |
-| **Product** `V_p` | 96-D text embedding (MiniLM → PCA) + 24-D category multi-hot (PCA) + 8-D behavioral stats |
+| **Product** `V_p` | 96-D text embedding (MiniLM -> PCA) + 24-D category multi-hot (PCA) + 8-D behavioral stats |
 | **User** `V_u` | 112-D category preference (PCA) + 16-D behavioral stats |
 | **Seller** `V_s` | 112-D mean product embedding (PCA) + 16-D catalog stats |
 
@@ -210,7 +210,7 @@ epu_T_row_ptr.bin / epu_T_col_idx.bin
 eps_row_ptr.bin / eps_col_idx.bin
 eps_T_row_ptr.bin / eps_T_col_idx.bin
 euu_row_ptr.bin / euu_col_idx.bin
-X_combined.memmap       ← (N_u + N_p + N_s) × 128 float16
+X_combined.memmap       <- (N_u + N_p + N_s) x 128 float16
 V_p_features.memmap
 V_u_features.memmap
 V_s_features.memmap
@@ -220,7 +220,7 @@ node_id_mappings.json
 
 ---
 
-## 🏷️ Anomaly Labeling Pipeline
+## Anomaly Labeling Pipeline
 
 ### Heuristic Labeling (`label_data.py`)
 
@@ -231,20 +231,22 @@ This pipeline operates on the **bipartite user-product interaction graph** to ge
 ### Algorithm
 
 ```
-Bipartite Graph G = (Users ∪ Products, Reviews)
-     ↓
-K-Core Decomposition  →  core_number per node
-     ↓
+Bipartite Graph G = (Users U Products, Reviews)
+     |
+     v
+K-Core Decomposition  ->  core_number per node
+     |
+     v
 Heuristic Flags applied per entity type:
 
 Products:
-  is_fake_product   = (avg_rating ≥ 4.8) AND (price < 0.15 × category_median) AND (brand not in title)
+  is_fake_product   = (avg_rating >= 4.8) AND (price < 0.15 x category_median) AND (brand not in title)
   is_fake_seller    = (also_buy_count > 80) AND (verified_ratio < 0.25)
-  is_kcore_anomaly  = core_number ≥ 99.4th percentile
+  is_kcore_anomaly  = core_number >= 99.4th percentile
   is_anomaly        = ANY of the above
 
 Users:
-  is_kcore_anomaly  = core_number ≥ 99.4th percentile
+  is_kcore_anomaly  = core_number >= 99.4th percentile
   is_burst_reviewer = posted > 35 reviews at the exact same Unix timestamp
   is_anomaly        = EITHER of the above
 ```
@@ -274,7 +276,7 @@ This script acts as the **bridge between the anomaly labeling pipeline and Stage
 
 ---
 
-## 📐 Baseline Models
+## Baseline Models
 
 Two baselines are implemented for comparison with our GNN-EADD approach.
 
@@ -282,7 +284,7 @@ Two baselines are implemented for comparison with our GNN-EADD approach.
 
 A heterogeneous adaptation of the **DOMINANT** (Deep Anomaly Detection on Attributed Networks) algorithm.
 
-- **Encoder:** `HeteroConv` with `SAGEConv` operators across Buyer→Product and Seller→Product relations
+- **Encoder:** `HeteroConv` with `SAGEConv` operators across Buyer->Product and Seller->Product relations
 - **Decoder:** Dual objective — Attribute reconstruction (MSE) + Structural link prediction (BCE)
 - **Loss:** $\mathcal{L} = \alpha \cdot \text{MSE}(X, \hat{X}) + (1-\alpha) \cdot \text{BCE}(S, \hat{S})$, with $\alpha = 0.7$
 - **Anomaly Score:** Euclidean norm of attribute reconstruction error; 3-sigma thresholding
@@ -298,7 +300,7 @@ A homogeneous product-to-product graph baseline using `GraphSAGE`:
 
 ---
 
-## 🚀 Stage 1: GPU-Accelerated Graph Autoencoder
+## Stage 1: GPU-Accelerated Graph Autoencoder
 
 **File:** `train_stage1_gae.py`
 
@@ -333,11 +335,11 @@ Where $\tilde{A} = D^{-1/2} A D^{-1/2}$ is the **symmetric GCN normalization** c
 - **FP32 decoder:** The dot-product decoder is deliberately pulled *outside* of `autocast` to prevent FP16 overflow in the inner product computation.
 - **Mixed precision gradient scaling:** `torch.amp.GradScaler` is used to prevent FP16 gradient underflow during backpropagation.
 
-**Output:** `Z_embeddings_stage1.npy` — a `(N_total × 128)` float32 array of latent node embeddings, consumed by Stage 2.
+**Output:** `Z_embeddings_stage1.npy` — a `(N_total x 128)` float32 array of latent node embeddings, consumed by Stage 2.
 
 ---
 
-## ⚙️ Custom CUDA Extension (`cuda_spmm/`)
+## Custom CUDA Extension (`cuda_spmm/`)
 
 **File:** `cuda_spmm/spmm_kernel.cu`
 
@@ -345,12 +347,12 @@ To satisfy the project's GPU kernel requirement and eliminate PyTorch OOM spikes
 
 ### Kernel 1: `csr_spmm_warp_kernel` (Encoder)
 
-Performs **Sparse Matrix × Dense Matrix** multiplication in CSR format:
+Performs **Sparse Matrix x Dense Matrix** multiplication in CSR format:
 
 - **1 warp (32 threads) = 1 node:** Each warp processes one row of the sparse adjacency matrix
 - **Dynamic dimension support:** Handles up to 1024-D feature vectors via chunked accumulation (up to 32 chunks of 32 lanes)
 - **Pre-computed symmetric edge weights:** Accepts the $D^{-1/2}_{ij}$ normalization weights as a float buffer, applying them at the neighbor aggregation step
-- **FP16 input → FP32 accumulation:** Reads `half` precision features, accumulates in `float32` to prevent precision loss
+- **FP16 input, FP32 accumulation:** Reads `half` precision features, accumulates in `float32` to prevent precision loss
 
 ```cuda
 // Core loop: Each thread in the warp handles one feature dimension
@@ -384,7 +386,7 @@ python setup.py install
 
 ---
 
-## 📊 Preprocessing Results
+## Preprocessing Results
 
 Run on the **Amazon Electronics 5-core** dataset:
 
@@ -394,11 +396,11 @@ Run on the **Amazon Electronics 5-core** dataset:
 | **Products** $\|V_p\|$ | 756,077 |
 | **Sellers** $\|V_s\|$ | 55,679 |
 | **Total Nodes** | **1,540,475** |
-| **E_pu** (User→Product) | 7,253,058 |
-| **E_up** (Product→User) | 7,280,416 |
-| **E_ps** (Product→Seller) | 1,492,561 |
-| **E_sp** (Seller→Product) | 792,163 |
-| **E_uu** (User→User) | 42,645,547 |
+| **E_pu** (User->Product) | 7,253,058 |
+| **E_up** (Product->User) | 7,280,416 |
+| **E_ps** (Product->Seller) | 1,492,561 |
+| **E_sp** (Seller->Product) | 792,163 |
+| **E_uu** (User->User) | 42,645,547 |
 | **Total Edges** | **~59.4 Million** (incl. self-loops) |
 | **Feature Matrix Size** | V_p: 193.6 MB, V_u: 186.6 MB, V_s: 14.3 MB |
 | **GPU VRAM Footprint** | **~0.39 GB** (features only) |
@@ -408,7 +410,7 @@ Run on the **Amazon Electronics 5-core** dataset:
 
 ---
 
-## ▶️ How to Run
+## How to Run
 
 ### Step 1: Preprocess Data
 Edit `data_preprocessing.py` to point to your raw JSON files:
@@ -458,7 +460,7 @@ Output: `Z_embeddings_stage1.npy` (fed into Stage 2 along with `labels.npy`)
 
 ---
 
-## 📦 Dependencies
+## Dependencies
 
 ```bash
 pip install numpy scikit-learn sentence-transformers nltk
@@ -467,15 +469,15 @@ pip install torch-geometric pandas networkx tqdm
 python -c "import nltk; nltk.download('vader_lexicon')"
 ```
 
-> Requires CUDA-capable GPU and CUDA Toolkit installed for the custom kernel.
+> Requires a CUDA-capable GPU and CUDA Toolkit installed for the custom kernel.
 
 ---
 
-## 🔭 What's Next: Phase 2
+## What's Next: Phase 2
 
 Phase 2 will implement **Stage 2: Semi-supervised Graph Attention Network (GAT)** fine-tuning.
 
-Using the `Z_embeddings_stage1.npy` and the anomaly labels from `label_data.py`, Stage 2 will:
+Using `Z_embeddings_stage1.npy` and `labels.npy`, Stage 2 will:
 
 1. **Load pre-trained embeddings** from Stage 1 as node initialization
 2. **Apply a GAT layer** with multi-head attention over heterogeneous edges
@@ -486,6 +488,6 @@ Using the `Z_embeddings_stage1.npy` and the anomaly labels from `label_data.py`,
 
 ---
 
-## 📝 Key Takeaways from Phase 1
+## Key Takeaways from Phase 1
 
 > The most significant insight from Phase 1 is that **reproducing a research paper's data pipeline is often harder than reproducing its model.** The GNN-EADD paper provides a compelling model architecture, but leaves the full data engineering problem — seller node construction, edge schema design, anomaly labeling, ASIN-to-integer mapping, and dataset version selection — largely unspecified. Every one of these decisions required independent research, multiple design iterations, and careful engineering to get right at the scale of 1.5 million nodes and ~60 million edges.
