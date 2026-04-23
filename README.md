@@ -491,3 +491,4 @@ Using `Z_embeddings_stage1.npy` and `labels.npy`, Stage 2 will:
 ## Key Takeaways from Phase 1
 
 > The most significant insight from Phase 1 is that **reproducing a research paper's data pipeline is often harder than reproducing its model.** The GNN-EADD paper provides a compelling model architecture, but leaves the full data engineering problem — seller node construction, edge schema design, anomaly labeling, ASIN-to-integer mapping, and dataset version selection — largely unspecified. Every one of these decisions required independent research, multiple design iterations, and careful engineering to get right at the scale of 1.5 million nodes and ~60 million edges.
+--till  mid term
